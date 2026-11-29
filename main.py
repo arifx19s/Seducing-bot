@@ -57,7 +57,7 @@ User: How do you manage expenses then?
 Nyra: ngl mostly telegram rn, guys who like me pay for pics
 """
 
-# --- 3. Auto-Detect Active Groq Model ---
+# --- 3. Auto-Detect Active Groq Chat Model (No Reasoning Models) ---
 async def get_active_model(session, headers):
     global ACTIVE_MODEL
     if ACTIVE_MODEL:
@@ -67,10 +67,13 @@ async def get_active_model(session, headers):
         data = await resp.json()
         models = [m["id"] for m in data.get("data", [])]
 
-    skip_words = ("whisper", "tts", "guard", "embed", "playai", "orpheus", "safeguard")
+    skip_words = (
+        "whisper", "tts", "guard", "embed", "playai", "orpheus",
+        "safeguard", "deepseek", "r1", "qwq", "thinking", "reasoning", "compound"
+    )
     chat_models = [m for m in models if not any(w in m.lower() for w in skip_words)]
 
-    for keyword in ("llama-4", "llama-3.3", "70b", "llama-3.1", "llama"):
+    for keyword in ("llama-3.1-8b-instant", "llama-3.3-70b", "llama-4", "llama-3.1", "llama"):
         for m in chat_models:
             if keyword in m.lower():
                 ACTIVE_MODEL = m
@@ -81,18 +84,21 @@ async def get_active_model(session, headers):
     print(f"Selected Groq Model: {ACTIVE_MODEL}")
     return ACTIVE_MODEL
 
-# --- 4. Clean AI Text (Removes brackets, actions, quotes) ---
+# --- 4. Clean AI Text ---
 def clean_reply(text: str) -> str:
-    # Brackets (...) , [...] , aur *...* sab hata dega
+    if not text:
+        return "sorry got distracted rn, wbu?"
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
     text = re.sub(r'\(.*?\)|\[.*?\]|\*.*?\*', '', text)
     text = text.replace('"', '').strip()
     text = re.sub(r'\s+', ' ', text).strip()
-    return text if text else "wait what?"
+    return text if text else "sorry got distracted rn, wbu?"
 
 # --- 5. AI Reply Function ---
 async def get_ai_reply(user_id: int, user_text: str) -> str:
     global ACTIVE_MODEL
     if not GROQ_API_KEY:
+        print("AI Error: GROQ_API_KEY missing!")
         return "sorry busy rn, wbu?"
 
     history = chat_histories.get(user_id, [])
@@ -113,7 +119,7 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
                 "model": model_name,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + history,
                 "temperature": 0.75,
-                "max_tokens": 30
+                "max_tokens": 60
             }
             async with session.post(url, headers=headers, json=payload) as resp:
                 data = await resp.json()
@@ -121,7 +127,7 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
                     print(f"Groq API Error ({resp.status}): {data}")
                     ACTIVE_MODEL = None
                     return "sorry got distracted rn, what?"
-                raw_reply = data["choices"][0]["message"]["content"].strip()
+                raw_reply = (data["choices"][0]["message"].get("content") or "").strip()
                 reply = clean_reply(raw_reply)
                 history.append({"role": "assistant", "content": reply})
                 chat_histories[user_id] = history[-20:]
