@@ -22,7 +22,8 @@ last_active = {}
 pending_messages = {}
 pending_tasks = {}
 waiting_long = {}
-ACTIVE_MODEL = None
+AVAILABLE_LLAMA_MODELS = []
+MODEL_INDEX = 0
 
 # 15 min se zyada gap ho toh 5-10 min wait, warna 4-5.5 sec
 COLD_GAP_SECONDS = 900
@@ -47,58 +48,95 @@ NON-NEGOTIABLE RULES:
 5. If asked something not in your story (food, mood, plans, outfit), improvise a believable, consistent answer in character.
 """
 
-# --- 3. Auto-Detect Active Groq Chat Model ---
-async def get_active_model(session, headers):
-    global ACTIVE_MODEL
-    if ACTIVE_MODEL:
-        return ACTIVE_MODEL
+# --- 3. Auto-Detect Active Llama Models Only ---
+async def load_llama_models(session, headers):
+    global AVAILABLE_LLAMA_MODELS, MODEL_INDEX
+    if AVAILABLE_LLAMA_MODELS:
+        return AVAILABLE_LLAMA_MODELS
 
-    async with session.get("https://api.groq.com/openai/v1/models", headers=headers) as resp:
-        data = await resp.json()
-        models = [m["id"] for m in data.get("data", [])]
+    try:
+        async with session.get("https://api.groq.com/openai/v1/models", headers=headers) as resp:
+            data = await resp.json()
+            models = [m["id"] for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
+    except Exception as e:
+        print(f"Model fetch warning: {e}")
+        models = []
 
     skip_words = (
         "whisper", "tts", "guard", "embed", "playai", "orpheus",
-        "safeguard", "deepseek", "r1", "qwq", "thinking", "reasoning", "compound"
+        "safeguard", "deepseek", "r1", "qwq", "thinking", "reasoning",
+        "compound", "gpt", "oss", "qwen", "gemma", "mistral"
     )
-    chat_models = [m for m in models if not any(w in m.lower() for w in skip_words)]
 
-    for keyword in ("llama-3.3-70b", "llama-3.1-8b-instant", "llama-4", "llama-3.1", "llama"):
-        for m in chat_models:
-            if keyword in m.lower():
-                ACTIVE_MODEL = m
-                print(f"Selected Groq Model: {ACTIVE_MODEL}")
-                return ACTIVE_MODEL
+    llama_models = [
+        m for m in models
+        if "llama" in m.lower() and not any(w in m.lower() for w in skip_words)
+    ]
 
-    ACTIVE_MODEL = chat_models[0] if chat_models else "llama-3.1-8b-instant"
-    print(f"Selected Groq Model: {ACTIVE_MODEL}")
-    return ACTIVE_MODEL
+    def rank_model(name: str) -> int:
+        n = name.lower()
+        if "llama-3.1-8b-instant" in n:
+            return 1
+        if "llama-3.3-70b" in n:
+            return 2
+        if "llama-4" in n:
+            return 3
+        return 4
 
-# --- 4. Clean AI Text ---
-def clean_reply(text: str) -> str:
+    llama_models.sort(key=rank_model)
+
+    if not llama_models:
+        llama_models = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]
+
+    AVAILABLE_LLAMA_MODELS = llama_models
+    MODEL_INDEX = 0
+    print(f"Selected Groq Llama Model: {AVAILABLE_LLAMA_MODELS[0]} (Available: {AVAILABLE_LLAMA_MODELS})")
+    return AVAILABLE_LLAMA_MODELS
+
+# --- 4. Contextual Natural Fallback (Never AI, Never Repetitive) ---
+def smart_fallback(user_text: str) -> str:
+    t = (user_text or "").lower()
+    if any(w in t for w in ("ai", "bot", "robot", "artificial")):
+        return random.choice([
+            "lol why do u keep asking that? i'm nyra",
+            "seriously? i'm literally just nyra, wbu?"
+        ])
+    if any(w in t for w in ("bye", "scammer", "fake")):
+        return random.choice([
+            "okay lol suit urself",
+            "whatever u say tbh, take care"
+        ])
+    return random.choice([
+        "haha wait u lost me for a sec, wbu?",
+        "my bad, phone glitched—what did u mean?",
+        "hmm say that again? wasn't looking at my screen"
+    ])
+
+# --- 5. Clean AI Text ---
+def clean_reply(text: str, user_text: str) -> str:
     if not text:
-        return "sorry got distracted rn, what were u saying?"
+        return smart_fallback(user_text)
 
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
     text = re.sub(r'\(.*?\)|\[.*?\]|\*.*?\*', '', text)
     text = text.replace('"', '').strip()
     text = re.sub(r'\s+', ' ', text).strip()
 
-    # Agar model ghalti se AI hone ka zikr kare toh character mein bounce back kare
     lowered = text.lower()
     if any(phrase in lowered for phrase in (
-        "as an ai", "i'm an ai", "im an ai", "ai assistant", "language model", "i am a bot", "i'm a bot"
+        "as an ai", "i'm an ai", "im an ai", "ai assistant",
+        "language model", "i am a bot", "i'm a bot", "im a bot"
     )):
-        return "lol why would i be a bot? i'm nyra, wbu?"
+        return smart_fallback("are you an ai")
 
-    return text if text else "sorry got distracted rn, wbu?"
+    return text if text else smart_fallback(user_text)
 
-# --- 5. AI Reply Function ---
+# --- 6. AI Reply Function with Multi-Llama Failover ---
 async def get_ai_reply(user_id: int, user_text: str) -> str:
-    global ACTIVE_MODEL
+    global AVAILABLE_LLAMA_MODELS, MODEL_INDEX
     if not GROQ_API_KEY:
         print("AI Error: GROQ_API_KEY missing!")
-        return "sorry busy rn, wbu?"
+        return smart_fallback(user_text)
 
     history = chat_histories.get(user_id, [])
     history.append({"role": "user", "content": user_text})
@@ -113,29 +151,37 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
     try:
         timeout = aiohttp.ClientTimeout(total=15)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            model_name = await get_active_model(session, headers)
-            payload = {
-                "model": model_name,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + history,
-                "temperature": 0.8,
-                "max_tokens": 60
-            }
-            async with session.post(url, headers=headers, json=payload) as resp:
-                data = await resp.json()
-                if resp.status != 200:
-                    print(f"Groq API Error ({resp.status}): {data}")
-                    ACTIVE_MODEL = None
-                    return "sorry got distracted rn, wbu?"
-                raw_reply = (data["choices"][0]["message"].get("content") or "").strip()
-                reply = clean_reply(raw_reply)
-                history.append({"role": "assistant", "content": reply})
-                chat_histories[user_id] = history[-20:]
-                return reply
+            models = await load_llama_models(session, headers)
+            attempts = len(models)
+
+            for _ in range(attempts):
+                model_name = models[MODEL_INDEX % len(models)]
+                payload = {
+                    "model": model_name,
+                    "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + history,
+                    "temperature": 0.8,
+                    "max_tokens": 60
+                }
+                async with session.post(url, headers=headers, json=payload) as resp:
+                    data = await resp.json()
+                    if resp.status == 200:
+                        raw_reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                        reply = clean_reply(raw_reply.strip(), user_text)
+                        history.append({"role": "assistant", "content": reply})
+                        chat_histories[user_id] = history[-20:]
+                        return reply
+
+                    print(f"Groq API Error ({resp.status}) on {model_name}: {data}")
+                    MODEL_INDEX += 1
+
+            # Agar sab models temporary rate-limited hon toh next call ke liye list refresh karein
+            AVAILABLE_LLAMA_MODELS = []
+            return smart_fallback(user_text)
     except Exception as e:
         print(f"AI Exception: {e}")
-        return "sorry got distracted rn, wbu?"
+        return smart_fallback(user_text)
 
-# --- 6. Delayed Reply Processor ---
+# --- 7. Delayed Reply Processor ---
 async def process_delayed_reply(message: types.Message, user_id: int, b_id: str, delay: float):
     try:
         await asyncio.sleep(delay)
@@ -164,7 +210,7 @@ async def process_delayed_reply(message: types.Message, user_id: int, b_id: str,
         if pending_tasks.get(user_id) is asyncio.current_task():
             pending_tasks.pop(user_id, None)
 
-# --- 7. Main Chat Handler ---
+# --- 8. Main Chat Handler ---
 @dp.message()
 @dp.business_message()
 async def ai_relationship_handler(message: types.Message):
@@ -198,7 +244,7 @@ async def ai_relationship_handler(message: types.Message):
         process_delayed_reply(message, user_id, b_id, delay)
     )
 
-# --- 8. Web Server (Render + UptimeRobot) ---
+# --- 9. Web Server (Render + UptimeRobot) ---
 async def start_bot():
     await bot.delete_webhook(drop_pending_updates=True)
     asyncio.create_task(dp.start_polling(bot))
