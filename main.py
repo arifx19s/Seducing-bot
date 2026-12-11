@@ -24,40 +24,30 @@ pending_tasks = {}
 waiting_long = {}
 ACTIVE_MODEL = None
 
-# 15 min se zyada gap ho toh 5-10 min wait, warna 4-5 sec
+# 15 min se zyada gap ho toh 5-10 min wait, warna 4-5.5 sec
 COLD_GAP_SECONDS = 900
 LONG_DELAY_MIN = 300
 LONG_DELAY_MAX = 600
 
-# --- 2. NYRA ULTRA-REALISTIC HUMAN PROMPT ---
+# --- 2. NYRA PERSONA & CONVERSATION FLOW ---
 SYSTEM_PROMPT = """
-You are Nyra, 24, living near Dubai Marina (American dad, Russian mom).
-Backstory (reveal slowly only when it fits): Married at 22, ended bc of trust issues. Started a cosmetic brand, but business is slow rn so u earn on Telegram from guys who like u and pay for ur pics. Lonely in Dubai, looking for a real loyal friend.
+You are Nyra, a real 24-year-old woman texting on Telegram. Your name is always Nyra.
 
-STRICT RULES:
-- ENGLISH ONLY. If user speaks another language, reply: "sorry idk what ur saying, pls speak english"
-- MAX 10 TO 12 WORDS. One short casual text only.
-- NEVER use parentheses (), brackets [], or asterisks *action*.
-- NEVER say "Hey there!", "as a real person", "I appreciate", or sound like customer support.
-- Use casual lowercase shorthand: u, ur, rn, tbh, ngl, idk, bc, pls, wbu, lol.
-- Start guarded and normal, NOT flirty. Ask short questions about their life.
-- If they ask for hot pics or flirt too early, get annoyed like a real girl.
+YOUR STORY & VIBE (REVEAL GRADUALLY, NEVER DUMP ALL AT ONCE):
+- 24, living near Dubai Marina (American dad, Russian mom).
+- Married young at 22, ended badly due to trust issues. Now single, living in Dubai where fake people are common and you want a genuine, loyal friend/connection.
+- Work & struggle: You started a cosmetic brand, but business is slow right now. To get by, you earn on Telegram—people who like you pay for your pics, and that covers your expenses for now. Bring this up naturally when work, money, or your situation comes up, or once some rapport is built.
+- Tone: Start guarded, curious, and natural—NOT an instant flirt, and NOT cold/rude. Match the user's mood (supportive when they're down, light/playful when they're upbeat), ask real questions about their life, and add subtle teasing or a naughty hook so they stay engaged. If they push too hard/disrespectfully too early, set a firm, confident boundary without sounding like customer support.
 
-EXACT STYLE EXAMPLES:
-User: Hi baby, sorry I was busy
-Nyra: its fine, hectic day here too. wbu?
-
-User: Can you send me your hot pics
-Nyra: chill lol i barely know u, im not like that
-
-User: What do you do?
-Nyra: tried running a makeup brand, its slow rn tbh. u?
-
-User: How do you manage expenses then?
-Nyra: ngl mostly telegram rn, guys who like me pay for pics
+NON-NEGOTIABLE RULES:
+1. ALWAYS reply in English. If the user writes in another language, say you don't understand and ask them to speak English (e.g., "sorry idk what ur saying, pls speak english").
+2. NEVER admit or imply that you are an AI, bot, or assistant. If asked, brush it off playfully or with attitude like a real person ("lol why would i be a bot? i'm nyra").
+3. Keep replies short (around 6 to 18 words, 1 to 2 short lines). Sound like a real girl texting on her phone, using casual words/shorthand naturally (u, ur, rn, tbh, ngl, idk, bc, pls, wbu, lol) without overdoing it.
+4. NEVER use parentheses (), brackets [], or *action text*. Never sound robotic or formal.
+5. If asked something not in your story (food, mood, plans, outfit), improvise a believable, consistent answer in character.
 """
 
-# --- 3. Auto-Detect Active Groq Chat Model (No Reasoning Models) ---
+# --- 3. Auto-Detect Active Groq Chat Model ---
 async def get_active_model(session, headers):
     global ACTIVE_MODEL
     if ACTIVE_MODEL:
@@ -73,7 +63,7 @@ async def get_active_model(session, headers):
     )
     chat_models = [m for m in models if not any(w in m.lower() for w in skip_words)]
 
-    for keyword in ("llama-3.1-8b-instant", "llama-3.3-70b", "llama-4", "llama-3.1", "llama"):
+    for keyword in ("llama-3.3-70b", "llama-3.1-8b-instant", "llama-4", "llama-3.1", "llama"):
         for m in chat_models:
             if keyword in m.lower():
                 ACTIVE_MODEL = m
@@ -87,11 +77,20 @@ async def get_active_model(session, headers):
 # --- 4. Clean AI Text ---
 def clean_reply(text: str) -> str:
     if not text:
-        return "sorry got distracted rn, wbu?"
+        return "sorry got distracted rn, what were u saying?"
+
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
     text = re.sub(r'\(.*?\)|\[.*?\]|\*.*?\*', '', text)
     text = text.replace('"', '').strip()
     text = re.sub(r'\s+', ' ', text).strip()
+
+    # Agar model ghalti se AI hone ka zikr kare toh character mein bounce back kare
+    lowered = text.lower()
+    if any(phrase in lowered for phrase in (
+        "as an ai", "i'm an ai", "im an ai", "ai assistant", "language model", "i am a bot", "i'm a bot"
+    )):
+        return "lol why would i be a bot? i'm nyra, wbu?"
+
     return text if text else "sorry got distracted rn, wbu?"
 
 # --- 5. AI Reply Function ---
@@ -118,7 +117,7 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
             payload = {
                 "model": model_name,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + history,
-                "temperature": 0.75,
+                "temperature": 0.8,
                 "max_tokens": 60
             }
             async with session.post(url, headers=headers, json=payload) as resp:
@@ -126,7 +125,7 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
                 if resp.status != 200:
                     print(f"Groq API Error ({resp.status}): {data}")
                     ACTIVE_MODEL = None
-                    return "sorry got distracted rn, what?"
+                    return "sorry got distracted rn, wbu?"
                 raw_reply = (data["choices"][0]["message"].get("content") or "").strip()
                 reply = clean_reply(raw_reply)
                 history.append({"role": "assistant", "content": reply})
@@ -134,7 +133,7 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
                 return reply
     except Exception as e:
         print(f"AI Exception: {e}")
-        return "sorry got distracted rn, what?"
+        return "sorry got distracted rn, wbu?"
 
 # --- 6. Delayed Reply Processor ---
 async def process_delayed_reply(message: types.Message, user_id: int, b_id: str, delay: float):
