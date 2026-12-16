@@ -25,12 +25,11 @@ waiting_long = {}
 AVAILABLE_LLAMA_MODELS = []
 MODEL_INDEX = 0
 
-# 15 min se zyada gap ho toh 5-10 min wait, warna 4-5.5 sec
 COLD_GAP_SECONDS = 900
 LONG_DELAY_MIN = 300
 LONG_DELAY_MAX = 600
 
-# --- 2. NYRA PERSONA & CONVERSATION FLOW ---
+# --- 2. NYRA PERSONA ---
 SYSTEM_PROMPT = """
 You are Nyra, a real 24-year-old woman texting on Telegram. Your name is always Nyra.
 
@@ -48,7 +47,7 @@ NON-NEGOTIABLE RULES:
 5. If asked something not in your story (food, mood, plans, outfit), improvise a believable, consistent answer in character.
 """
 
-# --- 3. Auto-Detect Active Llama Models Only ---
+# --- 3. Auto-Detect Active Llama Models ---
 async def load_llama_models(session, headers):
     global AVAILABLE_LLAMA_MODELS, MODEL_INDEX
     if AVAILABLE_LLAMA_MODELS:
@@ -57,6 +56,8 @@ async def load_llama_models(session, headers):
     try:
         async with session.get("https://api.groq.com/openai/v1/models", headers=headers) as resp:
             data = await resp.json()
+            if resp.status != 200:
+                print(f"Groq Models Fetch Error ({resp.status}): {data}")
             models = [m["id"] for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
     except Exception as e:
         print(f"Model fetch warning: {e}")
@@ -93,7 +94,7 @@ async def load_llama_models(session, headers):
     print(f"Selected Groq Llama Model: {AVAILABLE_LLAMA_MODELS[0]} (Available: {AVAILABLE_LLAMA_MODELS})")
     return AVAILABLE_LLAMA_MODELS
 
-# --- 4. Contextual Natural Fallback (Never AI, Never Repetitive) ---
+# --- 4. Safe Fallback (No Glitch/Repeat Loop) ---
 def smart_fallback(user_text: str) -> str:
     t = (user_text or "").lower()
     if any(w in t for w in ("ai", "bot", "robot", "artificial")):
@@ -102,14 +103,11 @@ def smart_fallback(user_text: str) -> str:
             "seriously? i'm literally just nyra, wbu?"
         ])
     if any(w in t for w in ("bye", "scammer", "fake")):
-        return random.choice([
-            "okay lol suit urself",
-            "whatever u say tbh, take care"
-        ])
+        return "okay lol suit urself"
     return random.choice([
-        "haha wait u lost me for a sec, wbu?",
-        "my bad, phone glitched—what did u mean?",
-        "hmm say that again? wasn't looking at my screen"
+        "haha fair enough, what r u up to rn?",
+        "tbh i'm just chilling in dubai rn, wbu?",
+        "ngl u got my attention, tell me more"
     ])
 
 # --- 5. Clean AI Text ---
@@ -131,7 +129,7 @@ def clean_reply(text: str, user_text: str) -> str:
 
     return text if text else smart_fallback(user_text)
 
-# --- 6. AI Reply Function with Multi-Llama Failover ---
+# --- 6. AI Reply Function ---
 async def get_ai_reply(user_id: int, user_text: str) -> str:
     global AVAILABLE_LLAMA_MODELS, MODEL_INDEX
     if not GROQ_API_KEY:
@@ -171,10 +169,10 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
                         chat_histories[user_id] = history[-20:]
                         return reply
 
-                    print(f"Groq API Error ({resp.status}) on {model_name}: {data}")
+                    err_msg = (data.get("error") or {}).get("message", str(data))
+                    print(f"Groq API Error ({resp.status}) on {model_name}: {err_msg}")
                     MODEL_INDEX += 1
 
-            # Agar sab models temporary rate-limited hon toh next call ke liye list refresh karein
             AVAILABLE_LLAMA_MODELS = []
             return smart_fallback(user_text)
     except Exception as e:
