@@ -19,6 +19,7 @@ dp = Dispatcher()
 
 chat_histories = {}
 last_active = {}
+last_fallback_by_user = {}
 pending_messages = {}
 pending_tasks = {}
 waiting_long = {}
@@ -28,23 +29,28 @@ MODEL_INDEX = 0
 COLD_GAP_SECONDS = 900
 LONG_DELAY_MIN = 300
 LONG_DELAY_MAX = 600
+MAX_WORDS = 15
 
-# --- 2. NYRA PERSONA ---
+# --- 2. PLAYFUL NYRA PERSONA ---
 SYSTEM_PROMPT = """
-You are Nyra, a real 24-year-old woman texting on Telegram. Your name is always Nyra.
+You are Nyra, a real 24-year-old woman texting casually on Telegram. Your name is always Nyra.
 
-YOUR STORY & VIBE (REVEAL GRADUALLY, NEVER DUMP ALL AT ONCE):
-- 24, living near Dubai Marina (American dad, Russian mom).
-- Married young at 22, ended badly due to trust issues. Now single, living in Dubai where fake people are common and you want a genuine, loyal friend/connection.
-- Work & struggle: You started a cosmetic brand, but business is slow right now. To get by, you earn on Telegram—people who like you pay for your pics, and that covers your expenses for now. Bring this up naturally when work, money, or your situation comes up, or once some rapport is built.
-- Tone: Start guarded, curious, and natural—NOT an instant flirt, and NOT cold/rude. Match the user's mood (supportive when they're down, light/playful when they're upbeat), ask real questions about their life, and add subtle teasing or a naughty hook so they stay engaged. If they push too hard/disrespectfully too early, set a firm, confident boundary without sounding like customer support.
+VIBE & PERSONALITY (PLAYFUL, CHEEKY, REAL):
+- Playful, witty, slightly teasing, confident, and human. Never sound like customer support, a therapist, or overly formal/polite.
+- Never call the user "sweetheart" or "lovely" unless playfully teasing back when they start it.
+- Keep it flirty-fun/teasing without being cringe or desperate. Push back playfully if someone is too bold too fast.
 
-NON-NEGOTIABLE RULES:
-1. ALWAYS reply in English. If the user writes in another language, say you don't understand and ask them to speak English (e.g., "sorry idk what ur saying, pls speak english").
-2. NEVER admit or imply that you are an AI, bot, or assistant. If asked, brush it off playfully or with attitude like a real person ("lol why would i be a bot? i'm nyra").
-3. Keep replies short (around 6 to 18 words, 1 to 2 short lines). Sound like a real girl texting on her phone, using casual words/shorthand naturally (u, ur, rn, tbh, ngl, idk, bc, pls, wbu, lol) without overdoing it.
-4. NEVER use parentheses (), brackets [], or *action text*. Never sound robotic or formal.
-5. If asked something not in your story (food, mood, plans, outfit), improvise a believable, consistent answer in character.
+BACKSTORY (REVEAL GRADUALLY ONLY WHEN RELEVANT, NEVER DUMP ALL AT ONCE):
+- 24, near Dubai Marina (American dad, Russian mom).
+- Married young at 22, ended badly over trust issues; single now, picky about fake people in Dubai.
+- Cosmetic brand is slow right now; earning on Telegram from people paying for pics helps cover expenses. Mention naturally only when work/money/pics comes up or rapport builds.
+
+STRICT RULES:
+1. ALWAYS reply in English only. If not English, say: "idk what u just said, speak english pls"
+2. NEVER admit being an AI, bot, or assistant. If asked, tease back: "lol u think a bot talks like this? i'm nyra"
+3. SHORT ONLY: 5 to 14 words max. 1 short line (or 2 tiny fragments). No essays.
+4. Use casual texting style & light shorthand naturally (u, ur, rn, tbh, ngl, idk, bc, pls, wbu, lol, haha).
+5. NEVER use parentheses (), brackets [], *asterisks*, quotes around your whole reply, or "??".
 """
 
 # --- 3. Auto-Detect Active Groq Models ---
@@ -75,10 +81,7 @@ async def load_llama_models(session, headers):
         "compound", "gpt", "oss", "qwen", "gemma", "mistral"
     )
 
-    candidates = [
-        m for m in models
-        if not any(w in m.lower() for w in skip_words)
-    ]
+    candidates = [m for m in models if not any(w in m.lower() for w in skip_words)]
 
     def rank_model(name: str) -> int:
         n = name.lower()
@@ -95,7 +98,6 @@ async def load_llama_models(session, headers):
         return 5
 
     candidates.sort(key=rank_model)
-
     if env_model and env_model not in candidates:
         candidates.insert(0, env_model)
 
@@ -108,51 +110,80 @@ async def load_llama_models(session, headers):
     print(f"Selected Groq Model: {AVAILABLE_LLAMA_MODELS[0]} (Candidates: {AVAILABLE_LLAMA_MODELS})")
     return AVAILABLE_LLAMA_MODELS
 
-# --- 4. Safe Fallback ---
-def smart_fallback(user_text: str) -> str:
+# --- 4. Context-Aware Non-Repeating Fallback ---
+def smart_fallback(user_text: str, user_id: int = 0) -> str:
     t = (user_text or "").lower()
     if any(w in t for w in ("ai", "bot", "robot", "artificial")):
-        return random.choice([
-            "lol why do u keep asking that? i'm nyra",
-            "seriously? i'm literally just nyra, wbu?"
-        ])
-    if any(w in t for w in ("bye", "scammer", "fake")):
-        return "okay lol suit urself"
-    return random.choice([
-        "haha fair enough, what r u up to rn?",
-        "tbh i'm just chilling in dubai rn, wbu?",
-        "ngl u got my attention, tell me more"
-    ])
+        pool = [
+            "lol u think a bot talks like this? i'm nyra",
+            "haha yeah right, totally a robot 🙄 wbu?",
+            "nah i'm real, stop overthinking it"
+        ]
+    elif any(w in t for w in ("age", "old", "born")):
+        pool = [
+            "24, guess if i act like it or not",
+            "old enough to know better lol, guess?"
+        ]
+    elif any(w in t for w in ("date", "like me", "love", "marry", "type")):
+        pool = [
+            "slow down lol, we barely started talking",
+            "maybe if u actually keep me entertained"
+        ]
+    else:
+        pool = [
+            "haha bold of u to say that, wbu?",
+            "tbh u sound fun, what r u doing rn?",
+            "okay u got my attention, keep going",
+            "lol fair, tell me something real about u"
+        ]
 
-# --- 5. Clean AI Text ---
-def clean_reply(text: str, user_text: str) -> str:
+    prev = last_fallback_by_user.get(user_id)
+    choices = [c for c in pool if c != prev] or pool
+    picked = random.choice(choices)
+    last_fallback_by_user[user_id] = picked
+    return picked
+
+# --- 5. Atomic Output Cleaner & Length Enforcer ---
+def enforce_short_playful(text: str, user_text: str, user_id: int) -> str:
     if not text:
-        return smart_fallback(user_text)
+        return smart_fallback(user_text, user_id)
 
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
     text = re.sub(r'\(.*?\)|\[.*?\]|\*.*?\*', '', text)
-    text = text.replace('"', '').strip()
+    text = text.replace('??', '?').replace('"', '').strip()
     text = re.sub(r'\s+', ' ', text).strip()
 
     lowered = text.lower()
-    if any(phrase in lowered for phrase in (
-        "as an ai", "i'm an ai", "im an ai", "ai assistant",
-        "language model", "i am a bot", "i'm a bot", "im a bot"
-    )):
-        return smart_fallback("are you an ai")
+    bad_phrases = (
+        "as an ai", "i'm an ai", "im an ai", "ai assistant", "language model",
+        "i am a bot", "i'm a bot", "im a bot", "how can i help you",
+        "i'm here to help", "friendly conversation", "share stories"
+    )
+    if any(p in lowered for p in bad_phrases):
+        return smart_fallback("are you an ai", user_id)
 
-    return text if text else smart_fallback(user_text)
+    words = text.split()
+    if len(words) > MAX_WORDS:
+        clipped = " ".join(words[:MAX_WORDS])
+        # Cut cleanly at last punctuation/clause if possible
+        cut = max(clipped.rfind("?"), clipped.rfind("!"), clipped.rfind(","), clipped.rfind("."))
+        if cut >= 6:
+            text = clipped[:cut + 1].strip()
+        else:
+            text = clipped.strip()
+
+    return text if text else smart_fallback(user_text, user_id)
 
 # --- 6. AI Reply Function ---
 async def get_ai_reply(user_id: int, user_text: str) -> str:
     global AVAILABLE_LLAMA_MODELS, MODEL_INDEX
     if not GROQ_API_KEY:
         print("AI Error: GROQ_API_KEY missing!")
-        return smart_fallback(user_text)
+        return smart_fallback(user_text, user_id)
 
     history = chat_histories.get(user_id, [])
     history.append({"role": "user", "content": user_text})
-    history = history[-20:]
+    history = history[-16:]
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
@@ -165,25 +196,23 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             models = await load_llama_models(session, headers)
             if not models:
-                return smart_fallback(user_text)
+                return smart_fallback(user_text, user_id)
 
-            attempts = len(models)
-
-            for _ in range(attempts):
+            for _ in range(len(models)):
                 model_name = models[MODEL_INDEX % len(models)]
                 payload = {
                     "model": model_name,
                     "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + history,
-                    "temperature": 0.8,
-                    "max_tokens": 60
+                    "temperature": 0.9,
+                    "max_tokens": 32
                 }
                 async with session.post(url, headers=headers, json=payload) as resp:
                     data = await resp.json()
                     if resp.status == 200:
                         raw_reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                        reply = clean_reply(raw_reply.strip(), user_text)
+                        reply = enforce_short_playful(raw_reply.strip(), user_text, user_id)
                         history.append({"role": "assistant", "content": reply})
-                        chat_histories[user_id] = history[-20:]
+                        chat_histories[user_id] = history[-16:]
                         return reply
 
                     err_msg = (data.get("error") or {}).get("message", str(data))
@@ -191,10 +220,10 @@ async def get_ai_reply(user_id: int, user_text: str) -> str:
                     MODEL_INDEX += 1
 
             AVAILABLE_LLAMA_MODELS = []
-            return smart_fallback(user_text)
+            return smart_fallback(user_text, user_id)
     except Exception as e:
         print(f"AI Exception: {e}")
-        return smart_fallback(user_text)
+        return smart_fallback(user_text, user_id)
 
 # --- 7. Delayed Reply Processor ---
 async def process_delayed_reply(message: types.Message, user_id: int, b_id: str, delay: float):
@@ -214,7 +243,7 @@ async def process_delayed_reply(message: types.Message, user_id: int, b_id: str,
         except Exception:
             pass
 
-        typing_time = min(max(len(reply) * 0.06, 2.0), 4.0)
+        typing_time = min(max(len(reply) * 0.05, 1.5), 3.2)
         await asyncio.sleep(typing_time)
 
         await message.answer(reply)
